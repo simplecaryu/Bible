@@ -26,7 +26,10 @@ const BOOKS = [
   ["Rev", "Revelation"],
 ];
 const BOOK_NAMES = new Map(BOOKS);
-const REFERENCE = /^([1-3]?[A-Za-z]+)\.(\d+)\.(\d+)#(\d+)=([^\t]+)/;
+// STEP appends the source-text reference when its versification differs from
+// the English one, e.g. "Gen.32.1(32.2)#01" (Hebrew 32:2) or "Act.2.11[2.10]".
+// The app uses English numbering, so the first chapter.verse pair is kept.
+const REFERENCE = /^([1-3]?[A-Za-z]+)\.(\d+)\.(\d+)(?:[([{]\d+\.\d+[)\]}])?#(\d+)=([^\t]+)/;
 
 export function stepBookName(abbreviation) {
   return BOOK_NAMES.get(abbreviation) ?? null;
@@ -37,6 +40,8 @@ function parseReference(value) {
   if (!match) return null;
   const book = stepBookName(match[1]);
   if (!book) return null;
+  // Verse 0 holds Psalm superscriptions; the app has no verse to attach them to.
+  if (Number(match[3]) === 0) return null;
   return {
     book,
     chapter: Number(match[2]),
@@ -152,15 +157,41 @@ export async function verifySourceFiles(stepDirectory, revision, source) {
   }
 }
 
+// One English verse can join two source verses, e.g. Num 26:1 is
+// "Num.26.1(25.19)#01-03" then "Num.26.1#01-10". When STEP restarts the
+// token number in the next segment, that segment is shifted past the
+// earlier one to keep (book, chapter, verse, index) unique. Segments that
+// continue the numbering ("1Jn.2.14[2.13]#01-07" then "1Jn.2.14#08") keep it.
+export function createVerseRenumberer() {
+  const verses = new Map();
+  return (token, segment) => {
+    const key = `${token.book}.${token.chapter}.${token.verse}`;
+    let state = verses.get(key);
+    if (!state) {
+      state = { segment, offset: 0, max: 0 };
+      verses.set(key, state);
+    } else if (state.segment !== segment) {
+      state.segment = segment;
+      if (token.index + state.offset <= state.max) state.offset = state.max;
+    }
+    token.index += state.offset;
+    token.translationOrder += state.offset;
+    state.max = Math.max(state.max, token.index);
+    return token;
+  };
+}
+
 async function transformFile(input, output, parser) {
   const lines = createInterface({
     input: createReadStream(input, { encoding: "utf8" }),
     crlfDelay: Infinity,
   });
+  const renumber = createVerseRenumberer();
   let count = 0;
   for await (const line of lines) {
     const token = parser(line);
     if (!token) continue;
+    renumber(token, line.replace(/^\uFEFF/, "").split("#", 1)[0]);
     output.write(`${JSON.stringify({ type: "token", source: "step", ...token })}\n`);
     count += 1;
   }

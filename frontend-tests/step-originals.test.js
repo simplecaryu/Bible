@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  createVerseRenumberer,
   parseGreekToken,
   parseHebrewToken,
   parseLexiconEntry,
@@ -100,4 +101,41 @@ test("parses Hebrew compounds while selecting the lexical Strong entry", () => {
   assert.equal(token.lemma, "רֵאשִׁית");
   assert.match(token.definition, /beginning/);
   assert.equal(parseHebrewToken("Gen.1.1#01=K\tvariant"), null);
+});
+
+test("keeps English numbering when STEP marks a different source versification", () => {
+  const hebrew = parseHebrewToken(
+    "Gen.32.1(32.2)#01=L\tוְ/יַעֲקֹ֖ב\tve./ya.'a.Kov\tand/ Jacob\tH9002/{H3290}\tHC/Np",
+  );
+  assert.equal(hebrew.chapter, 32);
+  assert.equal(hebrew.verse, 1);
+  assert.equal(hebrew.index, 1);
+
+  const greek = parseGreekToken(
+    "Act.2.11[2.10]#01=NKO\tἸουδαῖοί (Ioudaioi)\tJews\tG2453=A-NPM\tἸουδαῖος=Jewish",
+  );
+  assert.equal(greek.chapter, 2);
+  assert.equal(greek.verse, 11);
+  assert.equal(parseGreekToken("Rom.16.27{16.24}#01=NKO\tμόνῳ (monō)\tonly\tG3441=A-DSM\tμόνος=only")?.verse, 27);
+
+  assert.equal(parseHebrewToken("Psa.3.0(3.1)#01=L\tמִזְמ֥וֹר\tmiz.Mor\ta psalm\t{H4210}\tHNcmsa"), null);
+});
+
+test("renumbers tokens when one English verse joins two source verses", () => {
+  const renumber = createVerseRenumberer();
+  const token = (index) => ({ book: "Numbers", chapter: 26, verse: 1, index, translationOrder: index });
+  const restarted = [
+    renumber(token(1), "Num.26.1(25.19)"),
+    renumber(token(3), "Num.26.1(25.19)"),
+    renumber(token(1), "Num.26.1"),
+    renumber(token(2), "Num.26.1"),
+  ];
+  assert.deepEqual(restarted.map((item) => item.index), [1, 3, 4, 5]);
+  assert.deepEqual(restarted.map((item) => item.translationOrder), [1, 3, 4, 5]);
+
+  const continued = [
+    renumber({ ...token(7), book: "1 John", chapter: 2, verse: 14 }, "1Jn.2.14[2.13]"),
+    renumber({ ...token(8), book: "1 John", chapter: 2, verse: 14 }, "1Jn.2.14"),
+  ];
+  assert.deepEqual(continued.map((item) => item.index), [7, 8]);
 });
